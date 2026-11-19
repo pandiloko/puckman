@@ -21,6 +21,23 @@ get_github_token(){
     done
     if [ -z "${GITHUB_AUTH_HEADER[*]}" ]; then
         echo "Warning: running without a GitHub token. Public API access is rate-limited and may return empty results." >&2
+        return 0
+    fi
+    # Validate the token once: GitHub answers revoked/expired tokens with
+    # HTTP 401 on every request, and wget reports that as exit code 6
+    # ("authentication failure"), with the response body not even included
+    # unless told to. Without this check puckman would otherwise surface the
+    # failure later as confusing "no repositories" or rate-limit warnings.
+    $WGET_API -q --header "Accept: application/vnd.github+json" \
+        "${GITHUB_AUTH_HEADER[@]}" "https://api.github.com/rate_limit" -O /dev/null 2>/dev/null
+    rc=$?
+    if [ "$rc" -eq 6 ] || [ "$rc" -eq 8 ]; then
+        echo "Warning: the configured GitHub token was rejected by GitHub (invalid or revoked; wget rc=$rc)." >&2
+        echo "Warning: requests would all fail with HTTP 401; falling back to unauthenticated access." >&2
+        echo "Warning: create a new token at https://github.com/settings/tokens and update" >&2
+        echo "Warning: \$HOME/Sync/\$USER/.githubtoken or export GITHUB_TOKEN." >&2
+        GITHUB_AUTH_HEADER=()
+        export GITHUB_AUTH_HEADER
     fi
 }
 
@@ -177,7 +194,7 @@ github_search(){
     local response
     local count
     enc=$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$query")
-    response=$($WGET --header "Accept: application/vnd.github+json" "${GITHUB_AUTH_HEADER[@]}" \
+    response=$($WGET_API --header "Accept: application/vnd.github+json" "${GITHUB_AUTH_HEADER[@]}" \
         "https://api.github.com/search/repositories?q=${enc}+in:name,description" -qO - 2>/dev/null)
     count=$(jq -r '.items | length // 0' <<< "$response" 2>/dev/null)
     if [ -z "$count" ] || [ "$count" = "0" ]; then
@@ -186,6 +203,11 @@ github_search(){
         if [[ "$api_msg" == *"API rate limit exceeded"* ]]; then
             echo "Warning: GitHub API rate limit exceeded for search requests." >&2
             echo "Warning: Export GITHUB_TOKEN to override configured token files and increase API limits." >&2
+            return 1
+        fi
+        if [[ "$api_msg" == "Bad credentials" ]]; then
+            echo "Warning: configured GitHub token was rejected (invalid or revoked)." >&2
+            echo "Warning: Update \$HOME/Sync/\$USER/.githubtoken or export GITHUB_TOKEN." >&2
             return 1
         fi
         echo "Warning: GitHub search returned no repositories." >&2
@@ -206,7 +228,7 @@ github_release(){
     local response
     local count
     if [ -n "$1" ];then
-        response=$($WGET --header "Accept: application/vnd.github+json" "${GITHUB_AUTH_HEADER[@]}" "https://api.github.com/repos/$1/releases/latest" -qO - 2>/dev/null)
+        response=$($WGET_API --header "Accept: application/vnd.github+json" "${GITHUB_AUTH_HEADER[@]}" "https://api.github.com/repos/$1/releases/latest" -qO - 2>/dev/null)
         count=$(jq -r '.assets | length // 0' <<< "$response" 2>/dev/null)
         if [ -z "$count" ] || [ "$count" = "0" ]; then
             local api_msg
@@ -214,6 +236,11 @@ github_release(){
             if [[ "$api_msg" == *"API rate limit exceeded"* ]]; then
                 echo "Warning: GitHub API rate limit exceeded while fetching releases for $1." >&2
                 echo "Warning: Export GITHUB_TOKEN to override configured token files and increase API limits." >&2
+                return 1
+            fi
+            if [[ "$api_msg" == "Bad credentials" ]]; then
+                echo "Warning: configured GitHub token was rejected (invalid or revoked)." >&2
+                echo "Warning: Update \$HOME/Sync/\$USER/.githubtoken or export GITHUB_TOKEN." >&2
                 return 1
             fi
             echo "Warning: GitHub release query returned no assets for $1." >&2
@@ -921,7 +948,7 @@ list(){
             tmp_file=$(mktemp)
             while read -r project;do
                 #TODO: fix me
-                { echo -en "$project\t"; $WGET  --header "Accept: application/vnd.github+json" "${GITHUB_AUTH_HEADER[@]}" "https://api.github.com/repos/$project" -qO - | jq .stargazers_count,.description | awk -v d="\t" '{s=(NR==1?s:s d)$0}END{print s}' ;} >> "$tmp_file"
+                { echo -en "$project\t"; $WGET_API  --header "Accept: application/vnd.github+json" "${GITHUB_AUTH_HEADER[@]}" "https://api.github.com/repos/$project" -qO - | jq .stargazers_count,.description | awk -v d="\t" '{s=(NR==1?s:s d)$0}END{print s}' ;} >> "$tmp_file"
             done < <(cut -d '#' -f 1 "$PUCKMAN_LIST"| grep '/')
             mv "$tmp_file" "$PUCKMAN_DESCRIPTIONS"
         fi
@@ -1169,6 +1196,9 @@ GitHub token:
 "
 
 WGET="wget -T 5 --tries=1 --backups=2"
+# WGET for API calls: keeps HTTP error bodies (e.g. GitHub 401/403 JSON) so
+# they can be inspected instead of silently turning into empty responses.
+WGET_API="wget -T 5 --tries=1 --content-on-error"
 GITHUB_AUTH_HEADER=()
 UPDATE_LINK="https://raw.githubusercontent.com/pandiloko/puckman/master/puckman"
 
