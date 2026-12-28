@@ -13,6 +13,7 @@ The name `puckman` comes after the `pacman` command from Arch and is the origina
 - Supports pip-based installs when a package entry is configured with a pip command.
 - Records install manifests (v3.0+) under `PUCKMAN_STATE` (default `/var/lib/puckman/installed/`) so uninstalls are reversible.
 - Provides dependency bootstrap via `requirements` action with interactive confirmation.
+- Filters noise assets (checksums, signatures, sbom, `.mcpb`) out of listings and artifact heuristics. Configure via `PUCKMAN_ASSET_EXCLUDE_SUFFIX`.
 
 ## Usage
 
@@ -36,6 +37,22 @@ Actions:
   - Install required and recommended runtime dependencies after confirmation.
 - `<package>`
   - No explicit action: treated as `install <package>`.
+
+## Asset filtering
+
+Assets whose filename ends with a known noise suffix are hidden from release listings and ignored by the artifact heuristics. Default suffixes:
+
+```
+sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb
+```
+
+Override the list in `puckman.conf` or the environment (space or comma separated):
+
+```
+PUCKMAN_ASSET_EXCLUDE_SUFFIX="sha256 mcpb exe"
+```
+
+Setting it empty shows all assets. If the filter would hide every asset of a release, the full list is shown instead.
 
 ## Dependency bootstrap
 

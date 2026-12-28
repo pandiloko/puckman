@@ -71,6 +71,22 @@ get_env_vars(){
     export PUCKMAN_LIST
     [ -z "$PUCKMAN_STATE" ] && PUCKMAN_STATE=/var/lib/puckman
     export PUCKMAN_STATE
+    # Asset filename suffixes hidden from listings and heuristics
+    # (checksums, signatures, metadata, non-Linux bundle formats).
+    # Override in puckman.conf or the environment with a space/comma separated list.
+    [ -z "$PUCKMAN_ASSET_EXCLUDE_SUFFIX" ] && PUCKMAN_ASSET_EXCLUDE_SUFFIX="sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb"
+    export PUCKMAN_ASSET_EXCLUDE_SUFFIX
+}
+
+# Compose a case-insensitive "\.(suffix)$" grep alternation from the suffix list.
+asset_exclude_regex(){
+    local s re=""
+    for s in ${PUCKMAN_ASSET_EXCLUDE_SUFFIX//,/ }; do
+        s="${s#.}"
+        [ -z "$s" ] && continue
+        re+="${re:+|}\\.$s"
+    done
+    printf '%s' "$re"
 }
 
 # Compute edit distance between two strings using a pure bash fallback.
@@ -219,8 +235,15 @@ github_search(){
 
 github_release_picker(){
     local search_results
-
-    readarray -t search_results < <(github_release "$1")
+    local release_temp
+    release_temp=$(mktemp)
+    # Direct call (not process substitution) so GITHUB_RELEASE_HIDDEN survives.
+    github_release "$1" > "$release_temp"
+    if [ "${GITHUB_RELEASE_HIDDEN:-0}" -gt 0 ]; then
+        echo "(${GITHUB_RELEASE_HIDDEN} asset(s) hidden by the exclusion filter; see PUCKMAN_ASSET_EXCLUDE_SUFFIX)"
+    fi
+    readarray -t search_results < "$release_temp"
+    rm -f "$release_temp"
     pick_numbered_line "Release artifacts available" "Pick the appropriate download for your system" search_results download_link
 }
 
@@ -247,7 +270,23 @@ github_release(){
             echo "Warning: This can happen due to unauthenticated API limits or projects without published release artifacts." >&2
             return 1
         fi
-        jq -r '.assets[].browser_download_url' <<< "$response"
+        local exclude all_assets filtered
+        exclude=$(asset_exclude_regex)
+        all_assets=$(jq -r '.assets[].browser_download_url' <<< "$response")
+        if [ -n "$exclude" ]; then
+            filtered=$(grep -ivE "$exclude" <<< "$all_assets" || true)
+        else
+            filtered="$all_assets"
+        fi
+        # Side effect: number of assets hidden by the exclusion filter.
+        GITHUB_RELEASE_HIDDEN=$(( $(grep -c . <<< "$all_assets") - $(grep -c . <<< "$filtered") ))
+        if [ -z "$filtered" ]; then
+            # Never leave the user with an empty list: fall back to all assets.
+            printf '%s\n' "$all_assets"
+            GITHUB_RELEASE_HIDDEN=0
+        else
+            printf '%s\n' "$filtered"
+        fi
     else
         echo "Please provide github  <user/project> string e.g. borgbackup/borg"; 
         return 1
