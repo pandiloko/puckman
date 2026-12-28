@@ -54,6 +54,14 @@ PUCKMAN_ASSET_EXCLUDE_SUFFIX="sha256 mcpb exe"
 
 Setting it empty shows all assets. If the filter would hide every asset of a release, the full list is shown instead.
 
+Assets built for a foreign CPU architecture (e.g. `arm64` files on an x86_64 machine) are also hidden, detected from `uname -m`. Disable with:
+
+```
+PUCKMAN_ASSET_FILTER_ARCH=0
+```
+
+GNU (glibc) builds are preferred over musl when both match your architecture; musl targets musl-based distros like Alpine and is only used as a last resort.
+
 ## Dependency bootstrap
 
 You can install all required + recommended packages with:

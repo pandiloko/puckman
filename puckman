@@ -76,6 +76,9 @@ get_env_vars(){
     # Override in puckman.conf or the environment with a space/comma separated list.
     [ -z "$PUCKMAN_ASSET_EXCLUDE_SUFFIX" ] && PUCKMAN_ASSET_EXCLUDE_SUFFIX="sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb"
     export PUCKMAN_ASSET_EXCLUDE_SUFFIX
+    # Set to 0 to stop hiding assets built for foreign CPU architectures.
+    [ -z "$PUCKMAN_ASSET_FILTER_ARCH" ] && PUCKMAN_ASSET_FILTER_ARCH=1
+    export PUCKMAN_ASSET_FILTER_ARCH
 }
 
 # Compose a case-insensitive "\.(suffix)$" grep alternation from the suffix list.
@@ -87,6 +90,29 @@ asset_exclude_regex(){
         re+="${re:+|}\\.$s"
     done
     printf '%s' "$re"
+}
+
+# Alternation of foreign-architecture tokens to hide for the current machine.
+# Tokens are matched case-insensitively anywhere in the asset filename;
+# assets without any architecture token are always kept.
+asset_arch_exclude_regex(){
+    case "$(uname -m)" in
+        x86_64)
+            printf 'arm|aarch|armhf|armel|riscv|ppc|powerpc|s390|loongarch|mips|i[36]86|386'
+            ;;
+        aarch64|arm64)
+            printf 'x86_64|amd64|x64|i[36]86|386|riscv|ppc|powerpc|s390|loongarch|mips'
+            ;;
+        armv7l|armv6l)
+            printf 'x86_64|amd64|x64|aarch64|arm64|riscv|ppc|powerpc|s390|loongarch|mips'
+            ;;
+        riscv64)
+            printf 'x86_64|amd64|x64|aarch64|arm64|i[36]86|386|ppc|powerpc|s390|loongarch|mips'
+            ;;
+        *)
+            printf ''
+            ;;
+    esac
 }
 
 # Compute edit distance between two strings using a pure bash fallback.
@@ -240,7 +266,7 @@ github_release_picker(){
     # Direct call (not process substitution) so GITHUB_RELEASE_HIDDEN survives.
     github_release "$1" > "$release_temp"
     if [ "${GITHUB_RELEASE_HIDDEN:-0}" -gt 0 ]; then
-        echo "(${GITHUB_RELEASE_HIDDEN} asset(s) hidden by the exclusion filter; see PUCKMAN_ASSET_EXCLUDE_SUFFIX)"
+        echo "(${GITHUB_RELEASE_HIDDEN} asset(s) hidden by suffix/architecture filters; see PUCKMAN_ASSET_EXCLUDE_SUFFIX, PUCKMAN_ASSET_FILTER_ARCH)"
     fi
     readarray -t search_results < "$release_temp"
     rm -f "$release_temp"
@@ -270,15 +296,22 @@ github_release(){
             echo "Warning: This can happen due to unauthenticated API limits or projects without published release artifacts." >&2
             return 1
         fi
-        local exclude all_assets filtered
+        local exclude arch_exclude all_assets filtered stage
         exclude=$(asset_exclude_regex)
+        arch_exclude=""
+        if [ "$PUCKMAN_ASSET_FILTER_ARCH" = "1" ]; then
+            arch_exclude=$(asset_arch_exclude_regex)
+        fi
         all_assets=$(jq -r '.assets[].browser_download_url' <<< "$response")
+        filtered="$all_assets"
         if [ -n "$exclude" ]; then
             filtered=$(grep -ivE "$exclude" <<< "$all_assets" || true)
-        else
-            filtered="$all_assets"
         fi
-        # Side effect: number of assets hidden by the exclusion filter.
+        if [ -n "$arch_exclude" ] && [ -n "$filtered" ]; then
+            stage=$(grep -ivE "$arch_exclude" <<< "$filtered" || true)
+            [ -n "$stage" ] && filtered="$stage"
+        fi
+        # Side effect: number of assets hidden by the exclusion filters.
         GITHUB_RELEASE_HIDDEN=$(( $(grep -c . <<< "$all_assets") - $(grep -c . <<< "$filtered") ))
         if [ -z "$filtered" ]; then
             # Never leave the user with an empty list: fall back to all assets.
@@ -1111,7 +1144,7 @@ check_environment (){
     while  read -r line;do
         # PUCKMAN_ settings that are values, not filesystem paths.
         case "$line" in
-            PUCKMAN_ASSET_EXCLUDE_SUFFIX) continue ;;
+            PUCKMAN_ASSET_EXCLUDE_SUFFIX|PUCKMAN_ASSET_FILTER_ARCH) continue ;;
         esac
         var_value="${!line}"
         var_path="${var_value%/*.*}"
