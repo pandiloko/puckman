@@ -1109,6 +1109,10 @@ check_environment (){
     mkdir -p "$PUCKMAN_STATE/installed"
 
     while  read -r line;do
+        # PUCKMAN_ settings that are values, not filesystem paths.
+        case "$line" in
+            PUCKMAN_ASSET_EXCLUDE_SUFFIX) continue ;;
+        esac
         var_value="${!line}"
         var_path="${var_value%/*.*}"
         #echo --------------------
