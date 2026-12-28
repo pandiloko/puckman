@@ -72,13 +72,16 @@ get_env_vars(){
     [ -z "$PUCKMAN_STATE" ] && PUCKMAN_STATE=/var/lib/puckman
     export PUCKMAN_STATE
     # Asset filename suffixes hidden from listings and heuristics
-    # (checksums, signatures, metadata, non-Linux bundle formats).
+    # (checksums, signatures, metadata, non-Linux install formats).
     # Override in puckman.conf or the environment with a space/comma separated list.
-    [ -z "$PUCKMAN_ASSET_EXCLUDE_SUFFIX" ] && PUCKMAN_ASSET_EXCLUDE_SUFFIX="sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb"
+    [ -z "$PUCKMAN_ASSET_EXCLUDE_SUFFIX" ] && PUCKMAN_ASSET_EXCLUDE_SUFFIX="sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb exe msi msix dmg pkg apk"
     export PUCKMAN_ASSET_EXCLUDE_SUFFIX
     # Set to 0 to stop hiding assets built for foreign CPU architectures.
     [ -z "$PUCKMAN_ASSET_FILTER_ARCH" ] && PUCKMAN_ASSET_FILTER_ARCH=1
     export PUCKMAN_ASSET_FILTER_ARCH
+    # Set to 0 to stop hiding assets built for foreign operating systems.
+    [ -z "$PUCKMAN_ASSET_FILTER_OS" ] && PUCKMAN_ASSET_FILTER_OS=1
+    export PUCKMAN_ASSET_FILTER_OS
 }
 
 # Compose a case-insensitive "\.(suffix)$" grep alternation from the suffix list.
@@ -90,6 +93,11 @@ asset_exclude_regex(){
         re+="${re:+|}\\.$s"
     done
     printf '%s' "$re"
+}
+
+# Alternation of foreign-OS tokens to hide on Linux (matched case-insensitively).
+asset_os_exclude_regex(){
+    printf 'windows|win32|win64|w64|msys|cygwin|macos|darwin|apple|osx|android|freebsd|netbsd|openbsd|solaris'
 }
 
 # Alternation of foreign-architecture tokens to hide for the current machine.
@@ -266,7 +274,7 @@ github_release_picker(){
     # Direct call (not process substitution) so GITHUB_RELEASE_HIDDEN survives.
     github_release "$1" > "$release_temp"
     if [ "${GITHUB_RELEASE_HIDDEN:-0}" -gt 0 ]; then
-        echo "(${GITHUB_RELEASE_HIDDEN} asset(s) hidden by suffix/architecture filters; see PUCKMAN_ASSET_EXCLUDE_SUFFIX, PUCKMAN_ASSET_FILTER_ARCH)"
+        echo "(${GITHUB_RELEASE_HIDDEN} asset(s) hidden by suffix/arch/OS filters; see PUCKMAN_ASSET_EXCLUDE_SUFFIX, PUCKMAN_ASSET_FILTER_ARCH, PUCKMAN_ASSET_FILTER_OS)"
     fi
     readarray -t search_results < "$release_temp"
     rm -f "$release_temp"
@@ -296,11 +304,15 @@ github_release(){
             echo "Warning: This can happen due to unauthenticated API limits or projects without published release artifacts." >&2
             return 1
         fi
-        local exclude arch_exclude all_assets filtered stage
+        local exclude arch_exclude os_exclude all_assets filtered stage
         exclude=$(asset_exclude_regex)
         arch_exclude=""
         if [ "$PUCKMAN_ASSET_FILTER_ARCH" = "1" ]; then
             arch_exclude=$(asset_arch_exclude_regex)
+        fi
+        os_exclude=""
+        if [ "$PUCKMAN_ASSET_FILTER_OS" = "1" ]; then
+            os_exclude=$(asset_os_exclude_regex)
         fi
         all_assets=$(jq -r '.assets[].browser_download_url' <<< "$response")
         filtered="$all_assets"
@@ -309,6 +321,10 @@ github_release(){
         fi
         if [ -n "$arch_exclude" ] && [ -n "$filtered" ]; then
             stage=$(grep -ivE "$arch_exclude" <<< "$filtered" || true)
+            [ -n "$stage" ] && filtered="$stage"
+        fi
+        if [ -n "$os_exclude" ] && [ -n "$filtered" ]; then
+            stage=$(grep -ivE "$os_exclude" <<< "$filtered" || true)
             [ -n "$stage" ] && filtered="$stage"
         fi
         # Side effect: number of assets hidden by the exclusion filters.
@@ -1144,7 +1160,7 @@ check_environment (){
     while  read -r line;do
         # PUCKMAN_ settings that are values, not filesystem paths.
         case "$line" in
-            PUCKMAN_ASSET_EXCLUDE_SUFFIX|PUCKMAN_ASSET_FILTER_ARCH) continue ;;
+            PUCKMAN_ASSET_EXCLUDE_SUFFIX|PUCKMAN_ASSET_FILTER_ARCH|PUCKMAN_ASSET_FILTER_OS) continue ;;
         esac
         var_value="${!line}"
         var_path="${var_value%/*.*}"

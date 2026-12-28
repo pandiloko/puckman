@@ -43,7 +43,7 @@ Actions:
 Assets whose filename ends with a known noise suffix are hidden from release listings and ignored by the artifact heuristics. Default suffixes:
 
 ```
-sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb
+sha256 sha512 sha1 md5 asc sig gpg minisig sbom mcpb exe msi msix dmg pkg apk
 ```
 
 Override the list in `puckman.conf` or the environment (space or comma separated):
@@ -58,6 +58,12 @@ Assets built for a foreign CPU architecture (e.g. `arm64` files on an x86_64 mac
 
 ```
 PUCKMAN_ASSET_FILTER_ARCH=0
+```
+
+Assets for foreign operating systems (`darwin`, `apple`, `macos`, `osx`, `windows`, `win32`, `win64`, `android`, BSDs, etc.) are hidden as well. Disable with:
+
+```
+PUCKMAN_ASSET_FILTER_OS=0
 ```
 
 GNU (glibc) builds are preferred over musl when both match your architecture; musl targets musl-based distros like Alpine and is only used as a last resort.
